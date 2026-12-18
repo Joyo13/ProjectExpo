@@ -108,7 +108,10 @@ fun PetaSiagaScreen(
     poskos: List<Posko>,
     quake: BmkgQuake,
     session: UserSession,
-    onRefreshBmkg: () -> Unit,
+    highlightedReportId: String? = null,
+    requestedFilter: MapFilter? = null,
+    onFilterConsumed: () -> Unit = {},
+    onBmkgBannerClick: () -> Unit,
     onReportClick: (String) -> Unit,
     onPoskoClick: (String) -> Unit,
     onProfileClick: () -> Unit,
@@ -117,7 +120,20 @@ fun PetaSiagaScreen(
 ) {
     var selectedFilter by rememberSaveable { mutableStateOf(MapFilter.SEMUA) }
     var selectedReportId by rememberSaveable { mutableStateOf(reports.firstOrNull()?.id.orEmpty()) }
-    var showBmkgDialog by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(highlightedReportId) {
+        if (!highlightedReportId.isNullOrBlank()) {
+            selectedFilter = MapFilter.SEMUA
+            selectedReportId = highlightedReportId
+        }
+    }
+
+    LaunchedEffect(requestedFilter) {
+        if (requestedFilter != null) {
+            selectedFilter = requestedFilter
+            onFilterConsumed()
+        }
+    }
 
     val filteredReports = remember(reports, selectedFilter) {
         when (selectedFilter) {
@@ -151,6 +167,7 @@ fun PetaSiagaScreen(
         SiagaOsmMapView(
             reports = filteredReports,
             poskos = filteredPoskos,
+            selectedReportId = selectedReportId,
             onSelectReport = { report ->
                 if (selectedReportId == report.id) {
                     onReportClick(report.id)
@@ -179,7 +196,7 @@ fun PetaSiagaScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp)
                     .clip(RoundedCornerShape(12.dp))
-                    .clickable { showBmkgDialog = true },
+                    .clickable(onClick = onBmkgBannerClick),
                 color = TriageRed,
                 shape = RoundedCornerShape(12.dp),
                 shadowElevation = 4.dp
@@ -323,20 +340,13 @@ fun PetaSiagaScreen(
             }
         }
     }
-
-    if (showBmkgDialog) {
-        BmkgDetailDialog(
-            quake = quake,
-            onRefresh = onRefreshBmkg,
-            onDismiss = { showBmkgDialog = false }
-        )
-    }
 }
 
 @Composable
 private fun SiagaOsmMapView(
     reports: List<EmergencyReport>,
     poskos: List<Posko>,
+    selectedReportId: String,
     onSelectReport: (EmergencyReport) -> Unit,
     onSelectPosko: (Posko) -> Unit,
     modifier: Modifier = Modifier
@@ -388,19 +398,21 @@ private fun SiagaOsmMapView(
                     position = GeoPoint(report.latitude, report.longitude)
                     title = report.title
                     setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+                    val pinHex = when (report.priority) {
+                        ReportPriority.KRITIS -> "#DC2626"
+                        ReportPriority.SEDANG -> "#D97706"
+                        ReportPriority.RENDAH -> "#0F766E"
+                    }
+                    val showLabel = report.priority == ReportPriority.KRITIS || report.id == selectedReportId
                     icon = createPinDrawable(
                         context = context,
-                        circleColor = when (report.priority) {
-                            ReportPriority.KRITIS -> android.graphics.Color.parseColor("#DC2626")
-                            ReportPriority.SEDANG -> android.graphics.Color.parseColor("#D97706")
-                            ReportPriority.RENDAH -> android.graphics.Color.parseColor("#0F766E")
-                        },
-                        pillLabel = if (report.priority == ReportPriority.KRITIS) {
-                            "Kritis • #${report.id}"
+                        circleColor = android.graphics.Color.parseColor(pinHex),
+                        pillLabel = if (showLabel) {
+                            "${report.priority.label} • #${report.id}"
                         } else {
                             null
                         },
-                        pillBgColor = android.graphics.Color.parseColor("#DC2626"),
+                        pillBgColor = android.graphics.Color.parseColor(pinHex),
                         symbol = "!"
                     )
                     setOnMarkerClickListener { _, _ ->
@@ -436,7 +448,7 @@ private fun SiagaOsmMapView(
     )
 }
 
-private val EsriWorldStreetTileSource = object : OnlineTileSourceBase(
+internal val EsriWorldStreetTileSource = object : OnlineTileSourceBase(
     "EsriWorldStreet",
     0,
     18,
@@ -455,7 +467,7 @@ private val EsriWorldStreetTileSource = object : OnlineTileSourceBase(
     }
 }
 
-private fun configureOsmDroid(context: Context) {
+internal fun configureOsmDroid(context: Context) {
     val config = Configuration.getInstance()
     config.userAgentValue = "SiagaSehat/1.0 (Android; Emergency Health Map)"
     val basePath = File(context.cacheDir, "osmdroid")

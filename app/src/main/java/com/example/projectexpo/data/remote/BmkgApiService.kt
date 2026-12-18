@@ -40,8 +40,10 @@ object BmkgRemoteDataSource {
             } else {
                 val rawRegion = dto.wilayah.orEmpty().trim()
                 val shortRegion = extractShortRegion(rawRegion)
-                val lat = dto.lintang.orEmpty().trim()
-                val lon = dto.bujur.orEmpty().trim()
+                val latRaw = dto.lintang.orEmpty().trim()
+                val lonRaw = dto.bujur.orEmpty().trim()
+                val parsedLat = BmkgCoordParser.parseLat(latRaw, fallback.latitude)
+                val parsedLng = BmkgCoordParser.parseLng(lonRaw, fallback.longitude)
                 BmkgQuake(
                     magnitude = dto.magnitude.trim(),
                     shortRegion = shortRegion,
@@ -51,7 +53,13 @@ object BmkgRemoteDataSource {
                     depth = dto.kedalaman.orEmpty().ifBlank { fallback.depth },
                     potential = dto.potensi.orEmpty().ifBlank { fallback.potential },
                     felt = dto.dirasakan.orEmpty().ifBlank { "Belum ada laporan skala MMI" },
-                    coordinates = if (lat.isNotBlank() && lon.isNotBlank()) "$lat - $lon" else fallback.coordinates,
+                    coordinates = if (latRaw.isNotBlank() && lonRaw.isNotBlank()) {
+                        "$latRaw, $lonRaw"
+                    } else {
+                        fallback.coordinates
+                    },
+                    latitude = parsedLat,
+                    longitude = parsedLng,
                     isLive = true
                 )
             }

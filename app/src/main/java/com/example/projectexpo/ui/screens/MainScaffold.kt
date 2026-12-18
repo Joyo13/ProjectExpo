@@ -8,20 +8,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.FactCheck
 import androidx.compose.material.icons.rounded.Campaign
 import androidx.compose.material.icons.rounded.Map
-import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.VerifiedUser
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -29,7 +24,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.projectexpo.data.model.BmkgQuake
 import com.example.projectexpo.data.model.EmergencyReport
+import com.example.projectexpo.data.model.FactCheckItem
 import com.example.projectexpo.data.model.Posko
+import com.example.projectexpo.data.model.SafetyReport
 import com.example.projectexpo.data.model.UserSession
 import com.example.projectexpo.ui.theme.CardBorder
 import com.example.projectexpo.ui.theme.InkDark
@@ -66,54 +63,43 @@ enum class MainTab(
     )
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainScaffold(
     selectedTab: MainTab,
     onSelectTab: (MainTab) -> Unit,
+    onOpenReportForm: () -> Unit,
     reports: List<EmergencyReport>,
     poskos: List<Posko>,
+    safetyReports: List<SafetyReport>,
+    factCheckItems: List<FactCheckItem>,
+    tasSiagaCheckedCount: Int,
+    userSafePosko: String?,
+    safetyNotice: String?,
+    onSafetyNoticeConsumed: () -> Unit,
     quake: BmkgQuake,
     session: UserSession,
-    onRefreshBmkg: () -> Unit,
+    isVolunteerAvailable: Boolean,
+    highlightedReportId: String?,
+    requestedMapFilter: MapFilter?,
+    onMapFilterConsumed: () -> Unit,
+    onBmkgBannerClick: () -> Unit,
     onReportClick: (String) -> Unit,
     onPoskoClick: (String) -> Unit,
     onProfileClick: () -> Unit,
+    onOpenTasSiaga: () -> Unit,
+    onFactCheckClick: (String) -> Unit,
+    onToggleVolunteerAvailability: () -> Boolean,
+    onVolunteerTakeTask: (String) -> Unit,
+    onVolunteerCompleteTask: (String) -> Unit,
+    onOpenMissingPersonForm: () -> Unit,
+    onMarkUserSafe: (name: String, poskoName: String, note: String) -> Unit,
+    onMarkPersonFound: (reportId: String, foundLocation: String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     Scaffold(
         modifier = modifier.fillMaxSize(),
         containerColor = SurfaceBg,
         contentWindowInsets = WindowInsets(0.dp),
-        topBar = {
-            if (selectedTab != MainTab.PETA) {
-                Column {
-                    TopAppBar(
-                        title = {
-                            Text(
-                                text = selectedTab.title,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-                        },
-                        actions = {
-                            IconButton(onClick = onProfileClick) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Person,
-                                    contentDescription = "Profil & Mode Akses",
-                                    tint = TealPrimary
-                                )
-                            }
-                        },
-                        colors = TopAppBarDefaults.topAppBarColors(
-                            containerColor = SurfaceCard,
-                            titleContentColor = InkDark
-                        )
-                    )
-                    HorizontalDivider(color = CardBorder)
-                }
-            }
-        },
         bottomBar = {
             Column {
                 HorizontalDivider(color = CardBorder)
@@ -126,7 +112,13 @@ fun MainScaffold(
                         val isSelected = selectedTab == tab
                         NavigationBarItem(
                             selected = isSelected,
-                            onClick = { onSelectTab(tab) },
+                            onClick = {
+                                if (tab == MainTab.LAPOR && !session.isVolunteer) {
+                                    onOpenReportForm()
+                                } else {
+                                    onSelectTab(tab)
+                                }
+                            },
                             icon = {
                                 Icon(
                                     imageVector = tab.icon,
@@ -160,17 +152,71 @@ fun MainScaffold(
                 poskos = poskos,
                 quake = quake,
                 session = session,
-                onRefreshBmkg = onRefreshBmkg,
+                highlightedReportId = highlightedReportId,
+                requestedFilter = requestedMapFilter,
+                onFilterConsumed = onMapFilterConsumed,
+                onBmkgBannerClick = onBmkgBannerClick,
                 onReportClick = onReportClick,
                 onPoskoClick = onPoskoClick,
                 onProfileClick = onProfileClick,
-                onLaporDaruratClick = { onSelectTab(MainTab.LAPOR) },
+                onLaporDaruratClick = onOpenReportForm,
                 modifier = contentModifier
             )
 
-            MainTab.LAPOR -> FormLaporScreen(modifier = contentModifier)
-            MainTab.SELAMAT -> SelamatCariScreen(modifier = contentModifier)
-            MainTab.CEK_FAKTA -> CekFaktaScreen(modifier = contentModifier)
+            MainTab.LAPOR -> {
+                if (session.isVolunteer) {
+                    VolunteerDashboardScreen(
+                        reports = reports,
+                        session = session,
+                        isAvailable = isVolunteerAvailable,
+                        onToggleAvailability = onToggleVolunteerAvailability,
+                        onViewReportDetail = onReportClick,
+                        onTakeTask = onVolunteerTakeTask,
+                        onCompleteTask = onVolunteerCompleteTask,
+                        onCreateFieldReport = onOpenReportForm,
+                        modifier = contentModifier
+                    )
+                } else {
+                    PetaSiagaScreen(
+                        reports = reports,
+                        poskos = poskos,
+                        quake = quake,
+                        session = session,
+                        highlightedReportId = highlightedReportId,
+                        requestedFilter = requestedMapFilter,
+                        onFilterConsumed = onMapFilterConsumed,
+                        onBmkgBannerClick = onBmkgBannerClick,
+                        onReportClick = onReportClick,
+                        onPoskoClick = onPoskoClick,
+                        onProfileClick = onProfileClick,
+                        onLaporDaruratClick = onOpenReportForm,
+                        modifier = contentModifier
+                    )
+                }
+            }
+
+            MainTab.SELAMAT -> SafetyCheckScreen(
+                safetyReports = safetyReports,
+                poskos = poskos,
+                session = session,
+                userSafePosko = userSafePosko,
+                publishedNotice = safetyNotice,
+                onNoticeConsumed = onSafetyNoticeConsumed,
+                onProfileClick = onProfileClick,
+                onOpenMissingPersonForm = onOpenMissingPersonForm,
+                onMarkUserSafe = onMarkUserSafe,
+                onMarkPersonFound = onMarkPersonFound,
+                modifier = contentModifier
+            )
+
+            MainTab.CEK_FAKTA -> FactCheckScreen(
+                factCheckItems = factCheckItems,
+                tasSiagaCheckedCount = tasSiagaCheckedCount,
+                onProfileClick = onProfileClick,
+                onOpenTasSiaga = onOpenTasSiaga,
+                onFactCheckClick = onFactCheckClick,
+                modifier = contentModifier
+            )
         }
     }
 }

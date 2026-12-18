@@ -1,5 +1,7 @@
 package com.example.projectexpo.data.model
 
+import com.example.projectexpo.domain.triage.TriageEvaluation
+
 enum class ReportPriority(val label: String, val badgeLabel: String) {
     KRITIS("Kritis", "PRIORITAS KRITIS"),
     SEDANG("Sedang", "PRIORITAS SEDANG"),
@@ -37,7 +39,8 @@ data class EmergencyReport(
     val imageUrl: String?,
     val confirmationCount: Int,
     val confirmedByUids: Set<String> = emptySet(),
-    val assignedVolunteer: String? = null
+    val assignedVolunteer: String? = null,
+    val triageEvaluation: TriageEvaluation? = null
 ) {
     fun isConfirmedBy(uid: String): Boolean = confirmedByUids.contains(uid)
 }

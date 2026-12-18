@@ -2,10 +2,15 @@ package com.example.projectexpo.data.repository
 
 import com.example.projectexpo.data.model.BmkgQuake
 import com.example.projectexpo.data.model.EmergencyReport
+import com.example.projectexpo.data.model.FactCheckItem
+import com.example.projectexpo.data.model.FactVerdict
 import com.example.projectexpo.data.model.HandlingStatus
 import com.example.projectexpo.data.model.Posko
 import com.example.projectexpo.data.model.ReportCategory
 import com.example.projectexpo.data.model.ReportPriority
+import com.example.projectexpo.data.model.SafetyReport
+import com.example.projectexpo.data.model.SafetyReportType
+import com.example.projectexpo.data.model.SafetyStatus
 import com.example.projectexpo.data.model.SupplyStatus
 import com.example.projectexpo.data.model.UserRole
 import com.example.projectexpo.data.model.UserSession
@@ -15,12 +20,19 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import java.util.concurrent.atomic.AtomicInteger
 
 interface SiagaRepository {
     val session: StateFlow<UserSession>
     val reports: StateFlow<List<EmergencyReport>>
     val poskos: StateFlow<List<Posko>>
     val latestQuake: StateFlow<BmkgQuake>
+    val safetyReports: StateFlow<List<SafetyReport>>
+    val userSafePosko: StateFlow<String?>
+    val factCheckItems: StateFlow<List<FactCheckItem>>
+    val isVolunteerAvailable: StateFlow<Boolean>
+
+    fun toggleVolunteerAvailability(): Boolean
 
     fun loginAsGuest(): UserSession
     fun loginAsVolunteer(emailOrPhone: String, password: String, orgCode: String): Result<UserSession>
@@ -33,16 +45,37 @@ interface SiagaRepository {
     fun confirmReport(reportId: String, uid: String): Boolean
     fun updateReportStatus(reportId: String, newStatus: HandlingStatus, volunteerName: String): Boolean
     fun addReport(
-        title: String,
-        locationName: String,
-        description: String,
-        categories: List<ReportCategory>
+        category: String,
+        hasSevereInjury: Boolean,
+        hasVulnerableGroup: Boolean,
+        isAccessCutOff: Boolean,
+        victimsMoreThanFive: Boolean,
+        photoUri: String?,
+        latitude: Double,
+        longitude: Double,
+        address: String,
+        notes: String
     ): EmergencyReport
+
+    fun markUserSafe(name: String, poskoName: String, note: String): SafetyReport
+    fun addMissingPerson(
+        name: String,
+        age: Int?,
+        ageGenderLabel: String? = null,
+        lastLocation: String,
+        description: String,
+        reporterPhone: String? = null,
+        photoUri: String?
+    ): SafetyReport
+    fun markPersonFound(reportId: String, foundLocation: String): Boolean
 
     suspend fun refreshBmkgQuake()
 }
 
 class LocalSeederRepository : SiagaRepository {
+
+    private val nextTicketCounter = AtomicInteger(205)
+    private val nextSafetyCounter = AtomicInteger(100)
 
     private val _session = MutableStateFlow(UserSession())
     override val session: StateFlow<UserSession> = _session.asStateFlow()
@@ -55,6 +88,24 @@ class LocalSeederRepository : SiagaRepository {
 
     private val _latestQuake = MutableStateFlow(BmkgQuake.FALLBACK)
     override val latestQuake: StateFlow<BmkgQuake> = _latestQuake.asStateFlow()
+
+    private val _safetyReports = MutableStateFlow(seedSafetyReports())
+    override val safetyReports: StateFlow<List<SafetyReport>> = _safetyReports.asStateFlow()
+
+    private val _userSafePosko = MutableStateFlow<String?>(null)
+    override val userSafePosko: StateFlow<String?> = _userSafePosko.asStateFlow()
+
+    private val _factCheckItems = MutableStateFlow(seedFactChecks())
+    override val factCheckItems: StateFlow<List<FactCheckItem>> = _factCheckItems.asStateFlow()
+
+    private val _isVolunteerAvailable = MutableStateFlow(true)
+    override val isVolunteerAvailable: StateFlow<Boolean> = _isVolunteerAvailable.asStateFlow()
+
+    override fun toggleVolunteerAvailability(): Boolean {
+        val next = !_isVolunteerAvailable.value
+        _isVolunteerAvailable.value = next
+        return next
+    }
 
     override fun loginAsGuest(): UserSession {
         val guest = UserSession(
@@ -216,33 +267,152 @@ class LocalSeederRepository : SiagaRepository {
     }
 
     override fun addReport(
-        title: String,
-        locationName: String,
-        description: String,
-        categories: List<ReportCategory>
+        category: String,
+        hasSevereInjury: Boolean,
+        hasVulnerableGroup: Boolean,
+        isAccessCutOff: Boolean,
+        victimsMoreThanFive: Boolean,
+        photoUri: String?,
+        latitude: Double,
+        longitude: Double,
+        address: String,
+        notes: String
     ): EmergencyReport {
-        val assessment = TriageRuleEngine.evaluate(categories, "$title $description")
-        val nextNum = 207 + _reports.value.size
-        val newReport = EmergencyReport(
-            id = "SS-$nextNum",
-            title = title.ifBlank { "Laporan Kondisi Darurat Warga" },
-            description = "Lokasi: ${locationName.ifBlank { "Sekitar Yogyakarta" }}. ${description.ifBlank { "Membutuhkan bantuan dan pengecekan petugas." }}",
-            locationName = locationName.ifBlank { "Yogyakarta" },
-            latitude = -7.7956,
-            longitude = 110.3695,
-            distanceLabel = "150 m",
-            reportedTimeAgo = "Baru saja",
-            priority = assessment.priority,
-            triageScore = assessment.score,
-            categories = categories.ifEmpty { listOf(ReportCategory.EVAKUASI) },
-            status = HandlingStatus.DILAPORKAN,
-            statusNote = HandlingStatus.DILAPORKAN.summaryText,
-            imageUrl = null,
-            confirmationCount = 1,
-            confirmedByUids = setOf(_session.value.uid)
+        val evaluation = TriageRuleEngine.evaluate(
+            category = category,
+            hasSevereInjury = hasSevereInjury,
+            hasVulnerableGroup = hasVulnerableGroup,
+            isAccessCutOff = isAccessCutOff,
+            victimsMoreThanFive = victimsMoreThanFive
         )
+        val ticketNumber = nextTicketCounter.getAndIncrement()
+        val mappedCategories = TriageRuleEngine.mapFormCategoryToReportCategories(
+            category = category,
+            isAccessCutOff = isAccessCutOff
+        )
+        val cleanNotes = notes.trim()
+        val title = if (cleanNotes.isNotBlank()) {
+            "$category — ${cleanNotes.take(48)}"
+        } else {
+            "$category di ${address.substringBefore(",")}"
+        }
+        val fullDescription = buildString {
+            append("Lokasi: $address.")
+            if (cleanNotes.isNotBlank()) {
+                append(" $cleanNotes")
+            } else {
+                append(" Dilaporkan melalui Form Lapor Darurat dengan skor triase ${evaluation.totalScore}/100.")
+            }
+        }
+
+        // Keep map pin visible near Yogyakarta viewport if GPS fallback was Bantul
+        val pinLat = if (latitude in -7.83..-7.76) latitude else -7.7932
+        val pinLng = if (longitude in 110.33..110.41) longitude else 110.3698
+
+        val newReport = EmergencyReport(
+            id = "SS-$ticketNumber",
+            title = title,
+            description = fullDescription,
+            locationName = address,
+            latitude = pinLat,
+            longitude = pinLng,
+            distanceLabel = "120 m",
+            reportedTimeAgo = "Baru saja",
+            priority = evaluation.toReportPriority(),
+            triageScore = evaluation.totalScore,
+            categories = mappedCategories,
+            status = HandlingStatus.DILAPORKAN,
+            statusNote = "Laporan baru terkirim • Menunggu respons relawan",
+            imageUrl = photoUri,
+            confirmationCount = 1,
+            confirmedByUids = setOf(_session.value.uid),
+            triageEvaluation = evaluation
+        )
+
         _reports.update { listOf(newReport) + it }
         return newReport
+    }
+
+    override fun markUserSafe(name: String, poskoName: String, note: String): SafetyReport {
+        val cleanName = name.trim().ifBlank { _session.value.displayName }
+        val cleanPosko = poskoName.trim().ifBlank { "Posko Kesehatan Tegalrejo" }
+        val cleanNote = note.trim()
+        val entry = SafetyReport(
+            id = "SAFE-${nextSafetyCounter.getAndIncrement()}",
+            type = SafetyReportType.SAFE,
+            name = cleanName,
+            age = null,
+            photoUri = null,
+            lastLocation = cleanPosko,
+            description = if (cleanNote.isNotBlank()) {
+                "Terdata aman di $cleanPosko. $cleanNote"
+            } else {
+                "Terdata selamat di $cleanPosko dalam kondisi stabil."
+            },
+            status = SafetyStatus.TERDATA_SELAMAT,
+            reportedBy = "Konfirmasi Mandiri",
+            timestampText = "Baru saja"
+        )
+        _userSafePosko.value = cleanPosko
+        _safetyReports.update { listOf(entry) + it }
+        return entry
+    }
+
+    override fun addMissingPerson(
+        name: String,
+        age: Int?,
+        ageGenderLabel: String?,
+        lastLocation: String,
+        description: String,
+        reporterPhone: String?,
+        photoUri: String?
+    ): SafetyReport {
+        val cleanName = name.trim().ifBlank { "Warga Tanpa Nama" }
+        val cleanLocation = lastLocation.trim().ifBlank { "Area pengungsian sekitar Yogyakarta" }
+        val cleanDesc = description.trim()
+        val parsedAge = age ?: Regex("\\d+").find(ageGenderLabel.orEmpty())?.value?.toIntOrNull()
+        val entry = SafetyReport(
+            id = "MISS-${nextSafetyCounter.getAndIncrement()}",
+            type = SafetyReportType.MISSING,
+            name = cleanName,
+            age = parsedAge,
+            ageGenderLabel = ageGenderLabel?.trim()?.ifBlank { null },
+            reporterPhone = reporterPhone?.trim()?.ifBlank { null },
+            photoUri = photoUri,
+            lastLocation = cleanLocation,
+            description = if (cleanDesc.isNotBlank()) {
+                "Terakhir terlihat di $cleanLocation. $cleanDesc"
+            } else {
+                "Terakhir terlihat di $cleanLocation. Mohon hubungi posko jika melihat."
+            },
+            status = SafetyStatus.BELUM_DITEMUKAN,
+            reportedBy = "Dilaporkan keluarga",
+            timestampText = "Baru saja"
+        )
+        _safetyReports.update { listOf(entry) + it }
+        return entry
+    }
+
+    override fun markPersonFound(reportId: String, foundLocation: String): Boolean {
+        var updated = false
+        val cleanLoc = foundLocation.trim().ifBlank { "Posko Kesehatan Tegalrejo" }
+        _safetyReports.update { list ->
+            list.map { item ->
+                if (item.id != reportId) {
+                    item
+                } else {
+                    updated = true
+                    item.copy(
+                        status = SafetyStatus.DITEMUKAN_AMAN,
+                        lastLocation = cleanLoc,
+                        description = "Terdata aman di $cleanLoc berdasarkan laporan warga/relawan.",
+                        reportedBy = "Terverifikasi Warga",
+                        timestampText = "Baru saja"
+                    )
+                }
+            }
+        }
+        return updated
     }
 
     override suspend fun refreshBmkgQuake() {
@@ -271,10 +441,17 @@ class LocalSeederRepository : SiagaRepository {
                 statusNote = "Relawan PMI menuju lokasi",
                 imageUrl = "https://images.unsplash.com/photo-1547683905-f686c993aae5?auto=format&fit=crop&w=900&q=80",
                 confirmationCount = 12,
-                assignedVolunteer = "Relawan PMI"
+                assignedVolunteer = "Relawan PMI",
+                triageEvaluation = TriageRuleEngine.evaluate(
+                    category = "Korban Luka / Maternal",
+                    hasSevereInjury = false,
+                    hasVulnerableGroup = true,
+                    isAccessCutOff = true,
+                    victimsMoreThanFive = false
+                )
             ),
             EmergencyReport(
-                id = "SS-205",
+                id = "SS-203",
                 title = "Genangan Air & Potensi Diare di Pos Pengungsian",
                 description = "Lokasi: Balai RT 03, Mantrijeron, Yogyakarta. Saluran air bersih terganggu sejak pagi dan 4 warga mengeluhkan gejala diare ringan.",
                 locationName = "Balai RT 03, Mantrijeron, Yogyakarta",
@@ -291,7 +468,7 @@ class LocalSeederRepository : SiagaRepository {
                 confirmationCount = 5
             ),
             EmergencyReport(
-                id = "SS-206",
+                id = "SS-202",
                 title = "Lonjakan Demam Anak & Kebutuhan Oralit",
                 description = "Lokasi: Pendopo Kotagede, Yogyakarta. Beberapa balita mengalami demam dan butuh pemeriksaan nakes serta tambahan stok oralit.",
                 locationName = "Pendopo Kotagede, Yogyakarta",
@@ -357,6 +534,160 @@ class LocalSeederRepository : SiagaRepository {
                     "Distribusi Obat Dasar"
                 ),
                 imageUrl = null
+            )
+        )
+
+        private fun seedSafetyReports(): List<SafetyReport> = listOf(
+            SafetyReport(
+                id = "MISS-01",
+                type = SafetyReportType.MISSING,
+                name = "Siti Aminah",
+                age = 54,
+                photoUri = "https://images.unsplash.com/photo-1544005313-94ddf0286df2?auto=format&fit=crop&w=300&q=80",
+                lastLocation = "Pasar Trimulyo, Bantul",
+                description = "Terakhir terlihat di Pasar Trimulyo, mengenakan kerudung cokelat muda.",
+                status = SafetyStatus.BELUM_DITEMUKAN,
+                reportedBy = "Dilaporkan keluarga",
+                timestampText = "25 menit lalu"
+            ),
+            SafetyReport(
+                id = "MISS-02",
+                type = SafetyReportType.MISSING,
+                name = "Budi Santoso",
+                age = 42,
+                photoUri = "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=300&q=80",
+                lastLocation = "Posko Kesehatan Tegalrejo",
+                description = "Terdata di Posko Kesehatan Tegalrejo dalam kondisi stabil dan sadar.",
+                status = SafetyStatus.DITEMUKAN_AMAN,
+                reportedBy = "Terverifikasi Nakes",
+                timestampText = "10 menit lalu"
+            ),
+            SafetyReport(
+                id = "MISS-03",
+                type = SafetyReportType.MISSING,
+                name = "Rina Kusuma",
+                age = 8,
+                photoUri = "https://images.unsplash.com/photo-1503454537195-1dcabb73ffb9?auto=format&fit=crop&w=300&q=80",
+                lastLocation = "Tenda Ramah Anak Lapangan Bantul",
+                description = "Bersama petugas PMI di Tenda Ramah Anak Lapangan Bantul, kondisi baik.",
+                status = SafetyStatus.DITEMUKAN_AMAN,
+                reportedBy = "Terverifikasi PMI",
+                timestampText = "14 menit lalu"
+            ),
+            SafetyReport(
+                id = "SAFE-01",
+                type = SafetyReportType.SAFE,
+                name = "Ahmad Fauzi",
+                age = 34,
+                photoUri = null,
+                lastLocation = "Posko Kesehatan Tegalrejo",
+                description = "Berada bersama istri dan 2 anak di Posko Kesehatan Tegalrejo dalam keadaan aman.",
+                status = SafetyStatus.TERDATA_SELAMAT,
+                reportedBy = "Konfirmasi Mandiri",
+                timestampText = "12 menit lalu"
+            ),
+            SafetyReport(
+                id = "SAFE-02",
+                type = SafetyReportType.SAFE,
+                name = "Dewi Lestari",
+                age = 29,
+                photoUri = null,
+                lastLocation = "Posko Gondokusuman",
+                description = "Sudah terevakuasi ke Posko Gondokusuman, kebutuhan air minum dan tenda terpenuhi.",
+                status = SafetyStatus.TERDATA_SELAMAT,
+                reportedBy = "Terverifikasi PMI",
+                timestampText = "22 menit lalu"
+            ),
+            SafetyReport(
+                id = "SAFE-03",
+                type = SafetyReportType.SAFE,
+                name = "Hendra Wijaya",
+                age = 61,
+                photoUri = null,
+                lastLocation = "Posko Kesehatan Tegalrejo",
+                description = "Telah mendapat pemeriksaan tekanan darah oleh nakes di Posko Tegalrejo, kondisi stabil.",
+                status = SafetyStatus.TERDATA_SELAMAT,
+                reportedBy = "Terverifikasi Nakes",
+                timestampText = "35 menit lalu"
+            )
+        )
+
+        private fun seedFactChecks(): List<FactCheckItem> = listOf(
+            FactCheckItem(
+                id = "FACT-01",
+                verdict = FactVerdict.HOAKS,
+                category = "Cek Obat/Air",
+                headline = "Air Sumur Banjir Aman Diminum Jika Hanya Disaring Kain atau Diberi Garam",
+                summary = "Faktanya: Menyaring kain atau menambahkan garam dapur tidak membunuh bakteri maupun parasit penyebab diare akut.",
+                medicalExplanation = "Menyaring air banjir menggunakan kain hanya menahan kotoran kasat mata seperti lumpur dan daun, tetapi tidak dapat menyaring bakteri patogen seperti E. coli, Salmonella, maupun parasit penyebab diare akut dan kolera. Penambahan garam dapur juga tidak mensterilkan air.",
+                actionStepsTitle = "Langkah Pengolahan Air Aman:",
+                actionSteps = listOf(
+                    "Endapkan dan saring kekeruhan kasar terlebih dahulu menggunakan wadah bersih.",
+                    "Rebus air hingga mendidih penuh minimal 1–3 menit sebelum diminum.",
+                    "Atau gunakan tablet klorin / penjernih air sesuai dosis anjuran petugas posko kesehatan."
+                ),
+                authority = "Kemenkes RI & BNPB",
+                scientificRef = "Pedoman Air Bersih Darurat WHO",
+                verifiedDate = "18 Des 2026",
+                updatedAgo = "Diperbarui 1 jam lalu",
+                sourceUrl = "https://www.kemkes.go.id/"
+            ),
+            FactCheckItem(
+                id = "FACT-02",
+                verdict = FactVerdict.FAKTA,
+                category = "Hoaks Bencana",
+                headline = "Luka terbuka yang terkena air banjir berisiko infeksi tetanus dan leptospirosis",
+                summary = "Segera bersihkan luka dengan air bersih mengalir dan sabun, tutup dengan kasa steril, lalu periksakan ke posko medis untuk evaluasi vaksin tetanus.",
+                medicalExplanation = "Air banjir sering terkontaminasi lumpur, limbah sanitasi, dan urine hewan pengerat yang membawa bakteri Clostridium tetani (tetanus) serta Leptospira (leptospirosis). Luka kecil sekalipun dapat menjadi pintu masuk infeksi serius bila dibiarkan lembap dan kotor.",
+                actionStepsTitle = "Langkah Perawatan Luka Saat Banjir:",
+                actionSteps = listOf(
+                    "Bilas luka segera menggunakan air bersih mengalir dan sabun lembut.",
+                    "Keringkan tepi luka, oleskan antiseptik, dan tutup dengan kasa steril tahan air.",
+                    "Kunjungi Posko Kesehatan terdekat bila luka dalam, bernanah, atau muncul demam tinggi."
+                ),
+                authority = "WHO & Kemenkes RI",
+                scientificRef = "Pedoman Pencegahan Tetanus & Leptospirosis Pascabanjir",
+                verifiedDate = "18 Des 2026",
+                updatedAgo = "Diperbarui 2 jam lalu",
+                sourceUrl = "https://www.who.int/"
+            ),
+            FactCheckItem(
+                id = "FACT-03",
+                verdict = FactVerdict.HOAKS,
+                category = "Cek Obat/Air",
+                headline = "Antibiotik Sisa di Rumah Boleh Diminum untuk Mencegah Demam dan Diare Pengungsian",
+                summary = "Faktanya: Minum antibiotik tanpa resep dokter tidak mencegah infeksi virus dan justru memicu resistensi obat.",
+                medicalExplanation = "Sebagian besar diare akut dan infeksi saluran napas ringan di pengungsian disebabkan oleh virus atau dehidrasi, bukan bakteri yang memerlukan antibiotik. Konsumsi antibiotik sembarangan dapat memperparah gangguan pencernaan dan membuat bakteri kebal obat.",
+                actionStepsTitle = "Langkah Aman Mengatasi Diare & Demam:",
+                actionSteps = listOf(
+                    "Berikan oralit dan air matang sesering mungkin untuk mencegah dehidrasi.",
+                    "Gunakan parasetamol sesuai dosis usia bila demam menimbulkan ketidaknyamanan.",
+                    "Periksakan ke tenaga kesehatan di Posko Medis sebelum mengonsumsi antibiotik."
+                ),
+                authority = "Kemenkes RI & BPOM",
+                scientificRef = "Panduan Penggunaan Obat Rasional Kemenkes RI",
+                verifiedDate = "18 Des 2026",
+                updatedAgo = "Diperbarui 3 jam lalu",
+                sourceUrl = "https://www.pom.go.id/"
+            ),
+            FactCheckItem(
+                id = "FACT-04",
+                verdict = FactVerdict.FAKTA,
+                category = "Hoaks Bencana",
+                headline = "Masker medis atau N95 dianjurkan saat membersihkan debu reruntuhan dan abu vulkanik",
+                summary = "Partikel halus pascagempa dan abu vulkanik dapat mengiritasi saluran napas, terutama bagi anak-anak, lansia, dan penderita asma.",
+                medicalExplanation = "Debu beton dari bangunan retak maupun abu vulkanik mengandung partikel halus (PM2.5/PM10) yang mudah terhirup jauh ke paru-paru dan memicu serangan ISPA atau asma akut di area pengungsian.",
+                actionStepsTitle = "Perlindungan Pernapasan Darurat:",
+                actionSteps = listOf(
+                    "Gunakan masker medis berlapis atau N95 yang menutup rapat hidung dan dagu.",
+                    "Basahi permukaan berdebu sebelum menyapu agar partikel tidak beterbangan.",
+                    "Segera cari layanan medis bila muncul sesak napas, mengi, atau batuk berkepanjangan."
+                ),
+                authority = "BNPB & Kemenkes RI",
+                scientificRef = "Pedoman Kesehatan Pernapasan Darurat Bencana",
+                verifiedDate = "18 Des 2026",
+                updatedAgo = "Diperbarui 4 jam lalu",
+                sourceUrl = "https://www.bnpb.go.id/"
             )
         )
     }
